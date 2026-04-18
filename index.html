@@ -1,0 +1,300 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Webex Today</title>
+<style>
+/* --- UI STYLING --- */
+:root { --primary: #1e40af; --bg: #f1f5f9; --border: #cbd5e1; --text: #0f172a; }
+body { font-family: sans-serif; background-color: var(--bg); color: var(--text); margin: 0; padding: 1.5rem; }
+.container { max-width: 1400px; margin: 0 auto; background: white; padding: 2rem; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2rem; border-bottom: 2px solid var(--primary); padding-bottom: 10px; }
+.controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { padding: 8px 16px; border-radius: 4px; border: 1px solid var(--border); cursor: pointer; font-weight: bold; font-size: 11px; text-transform: uppercase; transition: 0.2s; }
+.btn-edit { background: #f59e0b; color: white; border: none; }
+.btn-edit.active { background: #10b981; }
+.btn-add { background: #6366f1; color: white; border: none; }
+.btn-sort { background: #64748b; color: white; border: none; }
+.btn-export { background: var(--primary); color: white; border: none; }
+.btn-danger { background: #ef4444; color: white; border: none; }
+.btn-secondary { background: white; color: var(--primary); border: 1px solid var(--primary); }
+#drop-zone { text-align: center; padding: 40px; border: 2px dashed var(--border); background: #f8fafc; border-radius: 8px; cursor: pointer; position: relative; }
+#file-upload { position: absolute; left: 0; top: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+table { width: 100%; border-collapse: collapse; margin-top: 20px; table-layout: fixed; }
+th, td { padding: 10px; border: 1px solid #ccc; vertical-align: top; word-wrap: break-word; font-size: 18px; text-align: left !important; position: relative; }
+th { background: #eee; }
+.editable-cell { white-space: pre-wrap; min-height: 1.2em; }
+.editing .editable-cell[contenteditable="true"] { background: #fffde7; outline: 1px solid orange; }
+
+.del-btn {
+display: none; position: absolute; right: 5px; top: 5px;
+background: #ef4444; color: white; border: none; border-radius: 4px;
+width: 22px; height: 22px; cursor: pointer; font-weight: bold; line-height: 20px; padding: 0;
+}
+.editing .del-btn { display: block; }
+
+/* --- PRINT STYLES --- */
+@media print {
+@page { size: landscape; margin: 10mm; }
+.controls, #drop-zone, .del-btn { display: none !important; }
+.container { box-shadow: none; padding: 0; width: 100%; max-width: 100%; }
+th { background-color: #d1d5db !important; font-size: 20pt !important; border: 2pt solid black !important; text-align: center !important; -webkit-print-color-adjust: exact; }
+td { border: 2pt solid black !important; text-align: left !important; color: black; }
+.cell-time { font-size: 18pt; font-weight: bold; }
+.cell-inmates { font-size: 24pt; }
+.cell-housing { font-size: 24pt; }
+.attorney-name { font-size: 24pt; font-weight: bold; }
+.attorney-phone { font-size: 24pt; }
+.cell-webex { font-size: 22pt !important; font-weight: bold !important; white-space: nowrap !important; text-align: center !important; }
+.attorney-email { font-family: "Courier New", Courier, serif !important; font-size: 30pt !important; font-weight: bold !important; word-break: break-all !important; display: block; margin: 5pt 0; }
+}
+</style>
+</head>
+<body>
+
+<div class="container">
+<header>
+<h1 id="schedule-title">Webex schedule</h1>
+<div class="controls">
+<button id="edit-btn" class="btn btn-edit" disabled>Edit Mode</button>
+<button id="add-row-btn" class="btn btn-add" disabled>+ Add Row</button>
+<button id="sort-time-btn" class="btn btn-sort" disabled>Sort by Time</button>
+<button id="sort-name-btn" class="btn btn-sort" disabled>Sort by Attorney</button>
+<button id="reset-btn" class="btn btn-secondary" disabled>Reset Changes</button>
+<button id="clear-btn" class="btn btn-danger">Clear All</button>
+<button id="export-btn" class="btn btn-export" disabled>Export CSV</button>
+<button id="print-btn" class="btn btn-secondary" disabled>Print PDF</button>
+</div>
+</header>
+
+<div id="drop-zone">
+<p>Drop <strong>TSV File</strong> here or click to upload</p>
+<input type="file" id="file-upload" accept=".txt,.tsv">
+</div>
+
+<div id="display-area"></div>
+</div>
+
+<script>
+const fileUpload = document.getElementById('file-upload'),
+displayArea = document.getElementById('display-area'),
+editBtn = document.getElementById('edit-btn'),
+addRowBtn = document.getElementById('add-row-btn'),
+sortTimeBtn = document.getElementById('sort-time-btn'),
+sortNameBtn = document.getElementById('sort-name-btn'),
+exportBtn = document.getElementById('export-btn'),
+resetBtn = document.getElementById('reset-btn'),
+clearBtn = document.getElementById('clear-btn'),
+printBtn = document.getElementById('print-btn'),
+scheduleTitle = document.getElementById('schedule-title'),
+dropZone = document.getElementById('drop-zone');
+
+let originalData = [], reportData = [], isEditing = false, currentTitle = "Webex schedule";
+
+window.onload = () => {
+const savedData = localStorage.getItem('webex_reportData');
+const savedOriginal = localStorage.getItem('webex_originalData');
+const savedTitle = localStorage.getItem('webex_title');
+if (savedData) {
+reportData = JSON.parse(savedData);
+originalData = savedOriginal ? JSON.parse(savedOriginal) : JSON.parse(savedData);
+currentTitle = savedTitle || "Webex schedule";
+scheduleTitle.textContent = currentTitle;
+dropZone.style.display = 'none';
+renderTable();
+enableButtons(true);
+}
+};
+
+function saveData() {
+localStorage.setItem('webex_reportData', JSON.stringify(reportData));
+localStorage.setItem('webex_originalData', JSON.stringify(originalData));
+localStorage.setItem('webex_title', currentTitle);
+}
+
+function parseTimeTo24h(timeStr) {
+if (!timeStr) return 0;
+const match = timeStr.match(/(\d+):(\d+)\s*(AM|PM)/i);
+if (!match) return 0;
+let [_, hrs, mins, modifier] = match;
+hrs = parseInt(hrs);
+if (modifier.toUpperCase() === 'PM' && hrs < 12) hrs += 12;
+if (modifier.toUpperCase() === 'AM' && hrs === 12) hrs = 0;
+return hrs * 60 + parseInt(mins);
+}
+
+function renderTable() {
+let html = `<table class="${isEditing ? 'editing' : ''}">
+<thead><tr>
+<th style="width:8%">Time</th><th style="width:28%">Inmate</th><th style="width:8%">Housing</th><th style="width:41%">Attorney</th><th style="width:15%">Webex</th>
+</tr></thead><tbody>`;
+reportData.forEach((row, idx) => {
+html += `<tr data-idx="${idx}">
+<td contenteditable="${isEditing}" class="editable-cell cell-time">${row.time}</td>
+<td contenteditable="${isEditing}" class="editable-cell cell-inmates">${row.inmateList}</td>
+<td contenteditable="${isEditing}" class="editable-cell cell-housing">${row.housing}</td>
+<td class="attorney-info-block">
+<div contenteditable="${isEditing}" class="editable-cell attorney-name">${row.attorneyName}</div>
+<div contenteditable="${isEditing}" class="editable-cell attorney-email">${row.attorneyEmail}</div>
+<div contenteditable="${isEditing}" class="editable-cell attorney-phone">${row.phone}</div>
+</td>
+<td contenteditable="${isEditing}" class="editable-cell cell-webex">
+<span class="webex-val">${row.webex}</span>
+<button class="del-btn" onclick="deleteRow(${idx})">×</button>
+</td>
+</tr>`;
+});
+displayArea.innerHTML = html + `</tbody></table>`;
+}
+
+function syncData() {
+const rows = document.querySelectorAll('tbody tr');
+reportData = Array.from(rows).map(tr => ({
+time: tr.querySelector('.cell-time').innerText.trim(),
+inmateList: tr.querySelector('.cell-inmates').innerText.trim(),
+housing: tr.querySelector('.cell-housing').innerText.trim(),
+attorneyName: tr.querySelector('.attorney-name').innerText.trim(),
+attorneyEmail: tr.querySelector('.attorney-email').innerText.trim(),
+phone: tr.querySelector('.attorney-phone').innerText.trim(),
+webex: tr.querySelector('.webex-val').innerText.trim()
+}));
+saveData();
+}
+
+sortTimeBtn.addEventListener('click', () => {
+syncData();
+reportData.sort((a, b) => parseTimeTo24h(a.time) - parseTimeTo24h(b.time));
+renderTable();
+});
+
+sortNameBtn.addEventListener('click', () => {
+syncData();
+reportData.sort((a, b) => a.attorneyName.localeCompare(b.attorneyName));
+renderTable();
+});
+
+function deleteRow(index) {
+if(confirm("Delete this row?")) {
+syncData();
+reportData.splice(index, 1);
+saveData();
+renderTable();
+}
+}
+
+function enableButtons(status) {
+[editBtn, addRowBtn, sortTimeBtn, sortNameBtn, exportBtn, resetBtn, printBtn].forEach(b => b.disabled = !status);
+}
+
+fileUpload.addEventListener('change', e => { if (e.target.files[0]) {
+const reader = new FileReader();
+reader.onload = ev => processFile(ev.target.result);
+reader.readAsText(e.target.files[0]);
+}});
+
+function add15Minutes(timeStr) {
+try {
+const [time, modifier] = timeStr.split(' ');
+let [hours, minutes] = time.split(':').map(Number);
+if (modifier === 'PM' && hours < 12) hours += 12;
+if (modifier === 'AM' && hours === 12) hours = 0;
+let date = new Date();
+date.setHours(hours, minutes + 15, 0);
+return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+} catch(e) { return timeStr; }
+}
+
+function processFile(rawText) {
+const lines = rawText.split(/\r?\n/), groupedMap = new Map();
+if (lines.length < 2) return;
+const headers = lines[0].split('\t');
+const customIdx = headers.findIndex(h => h.toLowerCase().includes('custom fields'));
+const serviceIdx = headers.findIndex(h => h.toLowerCase().includes('service'));
+
+for (let i = 1; i < lines.length; i++) {
+if (!lines[i].trim()) continue;
+const cols = lines[i].split('\t');
+if (i === 1) {
+const rawDate = cols[0].split(' ')[0];
+currentTitle = `Webex schedule for ${rawDate}`;
+scheduleTitle.textContent = currentTitle;
+}
+const adjustedTime = add15Minutes(cols[0].split(' ').slice(1).join(' '));
+const attorneyName = cols[1] || "";
+const attorneyEmail = (cols[2] || "").toLowerCase().trim();
+const phone = cols[3] || "";
+let webexRoom = (cols[serviceIdx] || "").toUpperCase().includes("WEBEX") ? cols[serviceIdx].split("WEBEX")[0].trim() : "";
+const groupKey = `${adjustedTime}|${attorneyName}`;
+let inmates = [];
+let rawHousing = "N/A";
+try {
+const customObj = JSON.parse(cols[customIdx] || "{}");
+(Array.isArray(customObj) ? customObj : [customObj]).forEach(item => {
+inmates.push(`${item["INMATE NAME"] || "N/A"}${item["Inmate's DOB"] ? ' (' + item["Inmate's DOB"] + ')' : ''}`);
+if (item["INMATE HOUSING LOCATION:"]) rawHousing = item["INMATE HOUSING LOCATION:"];
+});
+} catch (err) {}
+const cleanHousing = rawHousing.toUpperCase().replace("POD", "").trim();
+if (groupedMap.has(groupKey)) {
+const existing = groupedMap.get(groupKey);
+existing.inmateList = Array.from(new Set([...existing.inmateList.split('\n'), ...inmates])).join('\n');
+} else {
+groupedMap.set(groupKey, {
+time: adjustedTime, inmateList: inmates.join('\n'), housing: cleanHousing,
+attorneyName, attorneyEmail, phone, webex: webexRoom
+});
+}
+}
+reportData = Array.from(groupedMap.values());
+originalData = JSON.parse(JSON.stringify(reportData));
+dropZone.style.display = 'none';
+saveData();
+renderTable();
+enableButtons(true);
+}
+
+editBtn.addEventListener('click', () => {
+if (isEditing) syncData();
+isEditing = !isEditing;
+editBtn.textContent = isEditing ? "Save Edits" : "Edit Mode";
+editBtn.classList.toggle('active', isEditing);
+renderTable();
+});
+
+addRowBtn.addEventListener('click', () => {
+if (!isEditing) { isEditing = true; editBtn.textContent = "Save Edits"; editBtn.classList.add('active'); }
+reportData.push({ time: "", inmateList: "", housing: "", attorneyName: "", attorneyEmail: "", phone: "", webex: "" });
+renderTable();
+window.scrollTo(0, document.body.scrollHeight);
+});
+
+exportBtn.addEventListener('click', () => {
+if (isEditing) syncData();
+const csv = [
+["Time", "Inmates", "Housing", "Attorney", "Email", "Phone", "Webex"],
+...reportData.map(r => [r.time, r.inmateList.replace(/\n/g, '; '), r.housing, r.attorneyName, r.attorneyEmail, r.phone, r.webex])
+].map(row => row.map(cell => `"${cell}"`).join(",")).join("\n");
+const blob = new Blob([csv], { type: 'text/csv' });
+const url = URL.createObjectURL(blob);
+const a = document.createElement('a');
+a.href = url; a.download = "Schedule.csv"; a.click();
+});
+
+resetBtn.addEventListener('click', () => {
+if(confirm("Revert to original file?")) {
+reportData = JSON.parse(JSON.stringify(originalData));
+isEditing = false;
+editBtn.textContent = "Edit Mode";
+editBtn.classList.remove('active');
+saveData();
+renderTable();
+}
+});
+
+clearBtn.addEventListener('click', () => { if(confirm("Delete everything?")) { localStorage.clear(); location.reload(); } });
+printBtn.addEventListener('click', () => { if (isEditing) syncData(); window.print(); });
+</script>
+</body>
+</html>
